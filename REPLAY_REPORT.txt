@@ -1,0 +1,294 @@
+====================================================================================================
+片段 R：恢复片段：迟到故障的窗口内合并与关闭后留痕
+----------------------------------------------------------------------------------------------------
+queue 在采集 100~115 故障、130 恢复；一条采集 115 的故障样本迟到至 150 到达。策略A 撤回关闭继续等；策略B 重开修订。窗口结束关闭后，240 又到一条同采集时间的迟到故障，两种策略都只能留痕、不得复活事件。
+
+输入样本（按到达顺序回放）：
+到达t  采集t  指标   值   判定
+-----  -----  -----  ---  ----
+105    100    queue  250  故障
+120    115    queue  300  故障
+135    130    queue  40   健康
+150    115    queue  280  故障
+165    160    queue  30   健康
+240    115    queue  260  故障
+
+## 策略A 等完迟到窗口再关闭
+
+事件生命周期：
+  E001[CLOSED]  故障采集区间[100,115]  恢复采集点=160  关闭处理时间=210
+
+通知时间线（含被去重抑制的尝试）：
+  t= 105 发送 firing            E001 key=E001:queue:firing  采集区间[100,100]  // 故障首次触发
+  t= 120 抑制 firing            E001 key=E001:queue:firing  采集区间[100,115]  // 去重键 E001:queue:firing 已发送过，抑制
+  t= 150 抑制 firing            E001 key=E001:queue:firing  采集区间[100,115]  // 去重键 E001:queue:firing 已发送过，抑制
+  t= 210 发送 recovered         E001 key=E001:queue:recovered  采集区间[100,115]  // 迟到窗口结束，事件定稿关闭，发出恢复通知
+
+每条样本的合并依据：
+到达t  采集t  样本  合并依据            事件  说明                                                                        
+-----  -----  ----  ------------------  ----  ----------------------------------------------------------------------------
+105    100    故障  new_event           E001  无活动事件，开新事件                                                        
+120    115    故障  extend_recovery     E001  采集时间 115 晚于当前故障末端 100，故障延长                                 
+135    130    健康  recovery_sample     E001  健康样本触发恢复判定                                                        
+150    115    故障  merge_waiting_late  E001  等待迟到窗口期间到达的迟到故障样本（采集 115 <= 故障末端 115），撤回关闭流程
+165    160    健康  recovery_sample     E001  健康样本触发恢复判定                                                        
+240    115    故障  late_after_close    E001  采集时间 115 落在已关闭事件 E001 故障区间[100,115]，仅留痕不通知            
+
+## 策略B 先暂结再修订
+
+事件生命周期：
+  E001[CLOSED]  故障采集区间[100,115]  恢复采集点=160  关闭处理时间=210  修订次数=1
+
+通知时间线（含被去重抑制的尝试）：
+  t= 105 发送 firing            E001 key=E001:queue:firing  采集区间[100,100]  // 故障首次触发
+  t= 120 抑制 firing            E001 key=E001:queue:firing  采集区间[100,115]  // 去重键 E001:queue:firing 已发送过，抑制
+  t= 135 发送 recovered         E001 key=E001:queue:recovered  采集区间[100,115]  // 先暂结：恢复即通知，45s 迟到窗口内可修订
+  t= 150 发送 reopened          E001 key=E001:queue:reopened  采集区间[100,115]  // 合并依据=reopen_tentative，第 1 次修订
+  t= 165 发送 revised_recovery  E001 key=E001:queue:revised_recovery  采集区间[100,115]  // 第 1 次修订后的恢复通知
+  t= 210 抑制 recovered         E001 key=E001:queue:recovered  采集区间[100,115]  // 去重键 E001:queue:recovered 已发送过，抑制
+
+每条样本的合并依据：
+到达t  采集t  样本  合并依据          事件  说明                                                                             
+-----  -----  ----  ----------------  ----  ---------------------------------------------------------------------------------
+105    100    故障  new_event         E001  无活动事件，开新事件                                                             
+120    115    故障  extend_recovery   E001  采集时间 115 晚于当前故障末端 100，故障延长                                      
+135    130    健康  recovery_sample   E001  健康样本触发恢复判定                                                             
+150    115    故障  reopen_tentative  E001  暂结窗口内到达的迟到故障样本（采集 115 <= 故障末端 115），重开修订，不重发 firing
+165    160    健康  recovery_sample   E001  健康样本触发恢复判定                                                             
+240    115    故障  late_after_close  E001  采集时间 115 落在已关闭事件 E001 故障区间[100,115]，仅留痕不通知                 
+
+策略A 等完窗口再关闭（wait）                                                                 | 策略B 先暂结再修订（revise）
+============================================================================================-+-============================================================================================
+t= 105 发送 firing            E001 key=E001:queue:firing  采集区间[100,100]  // 故障首次触发 | t= 105 发送 firing            E001 key=E001:queue:firing  采集区间[100,100]  // 故障首次触发
+t= 120 抑制 firing            E001 key=E001:queue:firing  采集区间[100,115]  // 去重键 E001:queue:firing 已发送过，抑制 | t= 120 抑制 firing            E001 key=E001:queue:firing  采集区间[100,115]  // 去重键 E001:queue:firing 已发送过，抑制
+t= 150 抑制 firing            E001 key=E001:queue:firing  采集区间[100,115]  // 去重键 E001:queue:firing 已发送过，抑制 | t= 135 发送 recovered         E001 key=E001:queue:recovered  采集区间[100,115]  // 先暂结：恢复即通知，45s 迟到窗口内可修订
+t= 210 发送 recovered         E001 key=E001:queue:recovered  采集区间[100,115]  // 迟到窗口结束，事件定稿关闭，发出恢复通知 | t= 150 发送 reopened          E001 key=E001:queue:reopened  采集区间[100,115]  // 合并依据=reopen_tentative，第 1 次修订
+                                                                                             | t= 165 发送 revised_recovery  E001 key=E001:queue:revised_recovery  采集区间[100,115]  // 第 1 次修订后的恢复通知
+                                                                                             | t= 210 抑制 recovered         E001 key=E001:queue:recovered  采集区间[100,115]  // 去重键 E001:queue:recovered 已发送过，抑制
+
+恢复通知时间对比（同一事件，按故障区间配对；B 取首次暂结恢复）：
+事件  指标   故障采集区间  A恢复通知t  B首次恢复t  首次恢复差值 
+----  -----  ------------  ----------  ----------  -------------
+E001  queue  [100,115]     210         135         A 比 B 晚 75s
+
+策略B 的修订通知（策略A 无对应物，窗口内迟到被静默吸收）：
+  t= 150 reopened          E001 // 合并依据=reopen_tentative，第 1 次修订
+  t= 165 revised_recovery  E001 // 第 1 次修订后的恢复通知
+
+通知数量统计：
+策略                      事件数  实发通知  通知类型                                       抑制次数
+------------------------  ------  --------  ---------------------------------------------  --------
+策略A 等完迟到窗口再关闭  1       2         firing, recovered                              2       
+策略B 先暂结再修订        1       4         firing, recovered, reopened, revised_recovery  2       
+
+
+====================================================================================================
+片段 F：复发片段：恢复点之后的真正复发必须开新事件
+----------------------------------------------------------------------------------------------------
+第一次故障在采集 130 恢复（恢复样本延迟到 t=150 才到）。采集 180 的新故障晚于恢复点，按采集时间归因属于复发，且到达 t=185 时两种策略的迟到窗口都尚未结束：策略A 中旧事件处于 WAITING，提前关闭补发恢复并新开 E002；策略B 中暂结事件直接定稿，E002 独立触发，绝不与旧事件合并。
+
+输入样本（按到达顺序回放）：
+到达t  采集t  指标   值   判定
+-----  -----  -----  ---  ----
+105    100    queue  250  故障
+120    115    queue  300  故障
+150    130    queue  40   健康
+185    180    queue  400  故障
+205    195    queue  30   健康
+
+## 策略A 等完迟到窗口再关闭
+
+事件生命周期：
+  E001[CLOSED]  故障采集区间[100,115]  恢复采集点=130  关闭处理时间=185
+  E002[CLOSED]  故障采集区间[180,180]  恢复采集点=195  关闭处理时间=250
+
+通知时间线（含被去重抑制的尝试）：
+  t= 105 发送 firing            E001 key=E001:queue:firing  采集区间[100,100]  // 故障首次触发
+  t= 120 抑制 firing            E001 key=E001:queue:firing  采集区间[100,115]  // 去重键 E001:queue:firing 已发送过，抑制
+  t= 185 发送 recovered         E001 key=E001:queue:recovered  采集区间[100,115]  // 等待期内确认复发，旧事件补发恢复后关闭
+  t= 185 发送 firing            E002 key=E002:queue:firing  采集区间[180,180]  // 故障首次触发
+  t= 250 发送 recovered         E002 key=E002:queue:recovered  采集区间[180,180]  // 迟到窗口结束，事件定稿关闭，发出恢复通知
+
+每条样本的合并依据：
+到达t  采集t  样本  合并依据                 事件  说明                                                                       
+-----  -----  ----  -----------------------  ----  ---------------------------------------------------------------------------
+105    100    故障  new_event                E001  无活动事件，开新事件                                                       
+120    115    故障  extend_recovery          E001  采集时间 115 晚于当前故障末端 100，故障延长                                
+150    130    健康  recovery_sample          E001  健康样本触发恢复判定                                                       
+185    180    故障  start_new_after_waiting  E001  采集时间 180 晚于恢复点 130，真正复发；旧事件提前关闭并补发恢复，另开新事件
+185    180    故障  new_event                E002  无活动事件，开新事件                                                       
+205    195    健康  recovery_sample          E002  健康样本触发恢复判定                                                       
+
+## 策略B 先暂结再修订
+
+事件生命周期：
+  E001[CLOSED]  故障采集区间[100,115]  恢复采集点=130  关闭处理时间=185
+  E002[CLOSED]  故障采集区间[180,180]  恢复采集点=195  关闭处理时间=250
+
+通知时间线（含被去重抑制的尝试）：
+  t= 105 发送 firing            E001 key=E001:queue:firing  采集区间[100,100]  // 故障首次触发
+  t= 120 抑制 firing            E001 key=E001:queue:firing  采集区间[100,115]  // 去重键 E001:queue:firing 已发送过，抑制
+  t= 150 发送 recovered         E001 key=E001:queue:recovered  采集区间[100,115]  // 先暂结：恢复即通知，45s 迟到窗口内可修订
+  t= 185 抑制 recovered         E001 key=E001:queue:recovered  采集区间[100,115]  // 去重键 E001:queue:recovered 已发送过，抑制
+  t= 185 发送 firing            E002 key=E002:queue:firing  采集区间[180,180]  // 故障首次触发
+  t= 205 发送 recovered         E002 key=E002:queue:recovered  采集区间[180,180]  // 先暂结：恢复即通知，45s 迟到窗口内可修订
+  t= 250 抑制 recovered         E002 key=E002:queue:recovered  采集区间[180,180]  // 去重键 E002:queue:recovered 已发送过，抑制
+
+每条样本的合并依据：
+到达t  采集t  样本  合并依据                   事件  说明                                                                 
+-----  -----  ----  -------------------------  ----  ---------------------------------------------------------------------
+105    100    故障  new_event                  E001  无活动事件，开新事件                                                 
+120    115    故障  extend_recovery            E001  采集时间 115 晚于当前故障末端 100，故障延长                          
+150    130    健康  recovery_sample            E001  健康样本触发恢复判定                                                 
+185    180    故障  start_new_after_tentative  E001  采集时间 180 晚于恢复点 130，判定为真正复发；暂结事件定稿，另开新事件
+185    180    故障  new_event                  E002  无活动事件，开新事件                                                 
+205    195    健康  recovery_sample            E002  健康样本触发恢复判定                                                 
+
+策略A 等完窗口再关闭（wait）                                                                 | 策略B 先暂结再修订（revise）
+============================================================================================-+-============================================================================================
+t= 105 发送 firing            E001 key=E001:queue:firing  采集区间[100,100]  // 故障首次触发 | t= 105 发送 firing            E001 key=E001:queue:firing  采集区间[100,100]  // 故障首次触发
+t= 120 抑制 firing            E001 key=E001:queue:firing  采集区间[100,115]  // 去重键 E001:queue:firing 已发送过，抑制 | t= 120 抑制 firing            E001 key=E001:queue:firing  采集区间[100,115]  // 去重键 E001:queue:firing 已发送过，抑制
+t= 185 发送 recovered         E001 key=E001:queue:recovered  采集区间[100,115]  // 等待期内确认复发，旧事件补发恢复后关闭 | t= 150 发送 recovered         E001 key=E001:queue:recovered  采集区间[100,115]  // 先暂结：恢复即通知，45s 迟到窗口内可修订
+t= 185 发送 firing            E002 key=E002:queue:firing  采集区间[180,180]  // 故障首次触发 | t= 185 抑制 recovered         E001 key=E001:queue:recovered  采集区间[100,115]  // 去重键 E001:queue:recovered 已发送过，抑制
+t= 250 发送 recovered         E002 key=E002:queue:recovered  采集区间[180,180]  // 迟到窗口结束，事件定稿关闭，发出恢复通知 | t= 185 发送 firing            E002 key=E002:queue:firing  采集区间[180,180]  // 故障首次触发
+                                                                                             | t= 205 发送 recovered         E002 key=E002:queue:recovered  采集区间[180,180]  // 先暂结：恢复即通知，45s 迟到窗口内可修订
+                                                                                             | t= 250 抑制 recovered         E002 key=E002:queue:recovered  采集区间[180,180]  // 去重键 E002:queue:recovered 已发送过，抑制
+
+恢复通知时间对比（同一事件，按故障区间配对；B 取首次暂结恢复）：
+事件  指标   故障采集区间  A恢复通知t  B首次恢复t  首次恢复差值 
+----  -----  ------------  ----------  ----------  -------------
+E001  queue  [100,115]     185         150         A 比 B 晚 35s
+E002  queue  [180,180]     250         205         A 比 B 晚 45s
+
+通知数量统计：
+策略                      事件数  实发通知  通知类型           抑制次数
+------------------------  ------  --------  -----------------  --------
+策略A 等完迟到窗口再关闭  2       4         firing, recovered  1       
+策略B 先暂结再修订        2       4         firing, recovered  3       
+
+
+====================================================================================================
+片段 M：混合片段：三种周期/窗口并行，水位线与定时器互相独立
+----------------------------------------------------------------------------------------------------
+latency(窗口20s)、availability(窗口60s)、queue(窗口45s) 同时故障并各自恢复。queue 还有一条窗口内迟到故障。期望三个事件的关闭时间严格等于各自「恢复样本到达时间 + 本指标迟到窗口」，互不影响。
+
+输入样本（按到达顺序回放）：
+到达t  采集t  指标          值    判定
+-----  -----  ------------  ----  ----
+100    90     availability  99.0  故障
+105    100    latency       350   故障
+105    100    queue         250   故障
+115    110    latency       400   故障
+120    115    queue         300   故障
+125    120    latency       80    健康
+130    120    availability  98.7  故障
+135    130    queue         40    健康
+150    115    queue         280   故障
+160    150    availability  99.9  健康
+165    160    queue         30    健康
+
+## 策略A 等完迟到窗口再关闭
+
+事件生命周期：
+  E001[CLOSED]  故障采集区间[90,120]  恢复采集点=150  关闭处理时间=220
+  E002[CLOSED]  故障采集区间[100,110]  恢复采集点=120  关闭处理时间=145
+  E003[CLOSED]  故障采集区间[100,115]  恢复采集点=160  关闭处理时间=210
+
+通知时间线（含被去重抑制的尝试）：
+  t= 100 发送 firing            E001 key=E001:availability:firing  采集区间[90,90]  // 故障首次触发
+  t= 105 发送 firing            E002 key=E002:latency:firing  采集区间[100,100]  // 故障首次触发
+  t= 105 发送 firing            E003 key=E003:queue:firing  采集区间[100,100]  // 故障首次触发
+  t= 115 抑制 firing            E002 key=E002:latency:firing  采集区间[100,110]  // 去重键 E002:latency:firing 已发送过，抑制
+  t= 120 抑制 firing            E003 key=E003:queue:firing  采集区间[100,115]  // 去重键 E003:queue:firing 已发送过，抑制
+  t= 130 抑制 firing            E001 key=E001:availability:firing  采集区间[90,120]  // 去重键 E001:availability:firing 已发送过，抑制
+  t= 145 发送 recovered         E002 key=E002:latency:recovered  采集区间[100,110]  // 迟到窗口结束，事件定稿关闭，发出恢复通知
+  t= 150 抑制 firing            E003 key=E003:queue:firing  采集区间[100,115]  // 去重键 E003:queue:firing 已发送过，抑制
+  t= 210 发送 recovered         E003 key=E003:queue:recovered  采集区间[100,115]  // 迟到窗口结束，事件定稿关闭，发出恢复通知
+  t= 220 发送 recovered         E001 key=E001:availability:recovered  采集区间[90,120]  // 迟到窗口结束，事件定稿关闭，发出恢复通知
+
+每条样本的合并依据：
+到达t  采集t  样本  合并依据            事件  说明                                                                        
+-----  -----  ----  ------------------  ----  ----------------------------------------------------------------------------
+100    90     故障  new_event           E001  无活动事件，开新事件                                                        
+105    100    故障  new_event           E002  无活动事件，开新事件                                                        
+105    100    故障  new_event           E003  无活动事件，开新事件                                                        
+115    110    故障  extend_recovery     E002  采集时间 110 晚于当前故障末端 100，故障延长                                 
+120    115    故障  extend_recovery     E003  采集时间 115 晚于当前故障末端 100，故障延长                                 
+125    120    健康  recovery_sample     E002  健康样本触发恢复判定                                                        
+130    120    故障  extend_recovery     E001  采集时间 120 晚于当前故障末端 90，故障延长                                  
+135    130    健康  recovery_sample     E003  健康样本触发恢复判定                                                        
+150    115    故障  merge_waiting_late  E003  等待迟到窗口期间到达的迟到故障样本（采集 115 <= 故障末端 115），撤回关闭流程
+160    150    健康  recovery_sample     E001  健康样本触发恢复判定                                                        
+165    160    健康  recovery_sample     E003  健康样本触发恢复判定                                                        
+
+## 策略B 先暂结再修订
+
+事件生命周期：
+  E001[CLOSED]  故障采集区间[90,120]  恢复采集点=150  关闭处理时间=220
+  E002[CLOSED]  故障采集区间[100,110]  恢复采集点=120  关闭处理时间=145
+  E003[CLOSED]  故障采集区间[100,115]  恢复采集点=160  关闭处理时间=210  修订次数=1
+
+通知时间线（含被去重抑制的尝试）：
+  t= 100 发送 firing            E001 key=E001:availability:firing  采集区间[90,90]  // 故障首次触发
+  t= 105 发送 firing            E002 key=E002:latency:firing  采集区间[100,100]  // 故障首次触发
+  t= 105 发送 firing            E003 key=E003:queue:firing  采集区间[100,100]  // 故障首次触发
+  t= 115 抑制 firing            E002 key=E002:latency:firing  采集区间[100,110]  // 去重键 E002:latency:firing 已发送过，抑制
+  t= 120 抑制 firing            E003 key=E003:queue:firing  采集区间[100,115]  // 去重键 E003:queue:firing 已发送过，抑制
+  t= 125 发送 recovered         E002 key=E002:latency:recovered  采集区间[100,110]  // 先暂结：恢复即通知，20s 迟到窗口内可修订
+  t= 130 抑制 firing            E001 key=E001:availability:firing  采集区间[90,120]  // 去重键 E001:availability:firing 已发送过，抑制
+  t= 135 发送 recovered         E003 key=E003:queue:recovered  采集区间[100,115]  // 先暂结：恢复即通知，45s 迟到窗口内可修订
+  t= 145 抑制 recovered         E002 key=E002:latency:recovered  采集区间[100,110]  // 去重键 E002:latency:recovered 已发送过，抑制
+  t= 150 发送 reopened          E003 key=E003:queue:reopened  采集区间[100,115]  // 合并依据=reopen_tentative，第 1 次修订
+  t= 160 发送 recovered         E001 key=E001:availability:recovered  采集区间[90,120]  // 先暂结：恢复即通知，60s 迟到窗口内可修订
+  t= 165 发送 revised_recovery  E003 key=E003:queue:revised_recovery  采集区间[100,115]  // 第 1 次修订后的恢复通知
+  t= 210 抑制 recovered         E003 key=E003:queue:recovered  采集区间[100,115]  // 去重键 E003:queue:recovered 已发送过，抑制
+  t= 220 抑制 recovered         E001 key=E001:availability:recovered  采集区间[90,120]  // 去重键 E001:availability:recovered 已发送过，抑制
+
+每条样本的合并依据：
+到达t  采集t  样本  合并依据          事件  说明                                                                             
+-----  -----  ----  ----------------  ----  ---------------------------------------------------------------------------------
+100    90     故障  new_event         E001  无活动事件，开新事件                                                             
+105    100    故障  new_event         E002  无活动事件，开新事件                                                             
+105    100    故障  new_event         E003  无活动事件，开新事件                                                             
+115    110    故障  extend_recovery   E002  采集时间 110 晚于当前故障末端 100，故障延长                                      
+120    115    故障  extend_recovery   E003  采集时间 115 晚于当前故障末端 100，故障延长                                      
+125    120    健康  recovery_sample   E002  健康样本触发恢复判定                                                             
+130    120    故障  extend_recovery   E001  采集时间 120 晚于当前故障末端 90，故障延长                                       
+135    130    健康  recovery_sample   E003  健康样本触发恢复判定                                                             
+150    115    故障  reopen_tentative  E003  暂结窗口内到达的迟到故障样本（采集 115 <= 故障末端 115），重开修订，不重发 firing
+160    150    健康  recovery_sample   E001  健康样本触发恢复判定                                                             
+165    160    健康  recovery_sample   E003  健康样本触发恢复判定                                                             
+
+策略A 等完窗口再关闭（wait）                                                                 | 策略B 先暂结再修订（revise）
+============================================================================================-+-============================================================================================
+t= 100 发送 firing            E001 key=E001:availability:firing  采集区间[90,90]  // 故障首次触发 | t= 100 发送 firing            E001 key=E001:availability:firing  采集区间[90,90]  // 故障首次触发
+t= 105 发送 firing            E002 key=E002:latency:firing  采集区间[100,100]  // 故障首次触发 | t= 105 发送 firing            E002 key=E002:latency:firing  采集区间[100,100]  // 故障首次触发
+t= 105 发送 firing            E003 key=E003:queue:firing  采集区间[100,100]  // 故障首次触发 | t= 105 发送 firing            E003 key=E003:queue:firing  采集区间[100,100]  // 故障首次触发
+t= 115 抑制 firing            E002 key=E002:latency:firing  采集区间[100,110]  // 去重键 E002:latency:firing 已发送过，抑制 | t= 115 抑制 firing            E002 key=E002:latency:firing  采集区间[100,110]  // 去重键 E002:latency:firing 已发送过，抑制
+t= 120 抑制 firing            E003 key=E003:queue:firing  采集区间[100,115]  // 去重键 E003:queue:firing 已发送过，抑制 | t= 120 抑制 firing            E003 key=E003:queue:firing  采集区间[100,115]  // 去重键 E003:queue:firing 已发送过，抑制
+t= 130 抑制 firing            E001 key=E001:availability:firing  采集区间[90,120]  // 去重键 E001:availability:firing 已发送过，抑制 | t= 125 发送 recovered         E002 key=E002:latency:recovered  采集区间[100,110]  // 先暂结：恢复即通知，20s 迟到窗口内可修订
+t= 145 发送 recovered         E002 key=E002:latency:recovered  采集区间[100,110]  // 迟到窗口结束，事件定稿关闭，发出恢复通知 | t= 130 抑制 firing            E001 key=E001:availability:firing  采集区间[90,120]  // 去重键 E001:availability:firing 已发送过，抑制
+t= 150 抑制 firing            E003 key=E003:queue:firing  采集区间[100,115]  // 去重键 E003:queue:firing 已发送过，抑制 | t= 135 发送 recovered         E003 key=E003:queue:recovered  采集区间[100,115]  // 先暂结：恢复即通知，45s 迟到窗口内可修订
+t= 210 发送 recovered         E003 key=E003:queue:recovered  采集区间[100,115]  // 迟到窗口结束，事件定稿关闭，发出恢复通知 | t= 145 抑制 recovered         E002 key=E002:latency:recovered  采集区间[100,110]  // 去重键 E002:latency:recovered 已发送过，抑制
+t= 220 发送 recovered         E001 key=E001:availability:recovered  采集区间[90,120]  // 迟到窗口结束，事件定稿关闭，发出恢复通知 | t= 150 发送 reopened          E003 key=E003:queue:reopened  采集区间[100,115]  // 合并依据=reopen_tentative，第 1 次修订
+                                                                                             | t= 160 发送 recovered         E001 key=E001:availability:recovered  采集区间[90,120]  // 先暂结：恢复即通知，60s 迟到窗口内可修订
+                                                                                             | t= 165 发送 revised_recovery  E003 key=E003:queue:revised_recovery  采集区间[100,115]  // 第 1 次修订后的恢复通知
+                                                                                             | t= 210 抑制 recovered         E003 key=E003:queue:recovered  采集区间[100,115]  // 去重键 E003:queue:recovered 已发送过，抑制
+                                                                                             | t= 220 抑制 recovered         E001 key=E001:availability:recovered  采集区间[90,120]  // 去重键 E001:availability:recovered 已发送过，抑制
+
+恢复通知时间对比（同一事件，按故障区间配对；B 取首次暂结恢复）：
+事件  指标          故障采集区间  A恢复通知t  B首次恢复t  首次恢复差值 
+----  ------------  ------------  ----------  ----------  -------------
+E002  latency       [100,110]     145         125         A 比 B 晚 20s
+E003  queue         [100,115]     210         135         A 比 B 晚 75s
+E001  availability  [90,120]      220         160         A 比 B 晚 60s
+
+策略B 的修订通知（策略A 无对应物，窗口内迟到被静默吸收）：
+  t= 150 reopened          E003 // 合并依据=reopen_tentative，第 1 次修订
+  t= 165 revised_recovery  E003 // 第 1 次修订后的恢复通知
+
+通知数量统计：
+策略                      事件数  实发通知  通知类型                                       抑制次数
+------------------------  ------  --------  ---------------------------------------------  --------
+策略A 等完迟到窗口再关闭  3       6         firing, recovered                              4       
+策略B 先暂结再修订        3       8         firing, recovered, reopened, revised_recovery  6       
